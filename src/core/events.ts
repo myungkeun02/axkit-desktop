@@ -7,6 +7,10 @@ export interface Attachment { id: string; name: string; contentType: string; siz
 export interface EventLink { label: string; url: string }
 export type Tone = 'primary' | 'danger' | 'neutral';
 export interface CardOption { id: string; label: string; tone?: Tone; detail?: string }
+export interface CardFormField { id: string; label: string; placeholder?: string; required?: boolean; multiline?: boolean; value?: string }
+export interface CardForm { id: string; title?: string; submitLabel?: string; fields: CardFormField[] }
+export interface CardSelectOption { id: string; label: string; detail?: string }
+export interface CardSelect { id: string; label?: string; multiple?: boolean; options: CardSelectOption[] }
 export interface RememberOffer { label: string; detail?: string }
 
 interface Base { seq: number; at: string; channel?: string }
@@ -59,6 +63,9 @@ export interface CardEvent extends Base {
   note?: string;
   expiresAt?: string;
   options?: CardOption[];
+  form?: CardForm;
+  selects?: CardSelect[];
+  links?: EventLink[];
   /** `false` = buttons only (§7.3). */
   freeText?: boolean;
   amount?: { value: number; currency: string };
@@ -131,6 +138,36 @@ function options(v: unknown): CardOption[] | undefined {
   return list.length ? list : undefined;
 }
 
+function cardForm(v: unknown): CardForm | undefined {
+  if (!isObj(v) || !str(v.id) || !Array.isArray(v.fields)) return undefined;
+  const fields: CardFormField[] = v.fields
+    .filter((f): f is Record<string, unknown> => isObj(f) && str(f.id) && str(f.label))
+    .map((f) => ({
+      id: f.id as string,
+      label: f.label as string,
+      placeholder: optStr(f.placeholder),
+      required: f.required === true ? true : undefined,
+      multiline: f.multiline === true ? true : undefined,
+      value: optStr(f.value),
+    }));
+  if (!fields.length) return undefined;
+  return { id: v.id, title: optStr(v.title), submitLabel: optStr(v.submitLabel), fields };
+}
+
+function cardSelects(v: unknown): CardSelect[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const list: CardSelect[] = [];
+  for (const s of v) {
+    if (!isObj(s) || !str(s.id) || !Array.isArray(s.options)) continue;
+    const opts: CardSelectOption[] = s.options
+      .filter((o): o is Record<string, unknown> => isObj(o) && str(o.id))
+      .map((o) => ({ id: o.id as string, label: optStr(o.label) ?? (o.id as string), detail: optStr(o.detail) }));
+    if (!opts.length) continue;
+    list.push({ id: s.id, label: optStr(s.label), multiple: s.multiple === true ? true : undefined, options: opts });
+  }
+  return list.length ? list : undefined;
+}
+
 function thread(v: unknown): EventThread | undefined {
   return isObj(v) && str(v.id) ? { id: v.id, title: optStr(v.title), start: v.start === true ? true : undefined } : undefined;
 }
@@ -163,7 +200,8 @@ export function decodeEvent(raw: unknown): AppEvent | null {
       const remember = isObj(raw.remember) && str(raw.remember.label) ? { label: raw.remember.label, detail: optStr(raw.remember.detail) } : undefined;
       return { ...base, type: 'card', cardId: raw.cardId, summary: raw.summary, effects,
         effectLabels: Array.isArray(raw.effectLabels) ? raw.effectLabels.filter(str) : [], note: optStr(raw.note), expiresAt: optStr(raw.expiresAt),
-        options: options(raw.options), freeText: typeof raw.freeText === 'boolean' ? raw.freeText : undefined, amount,
+        options: options(raw.options), form: cardForm(raw.form), selects: cardSelects(raw.selects), links: links(raw.links),
+        freeText: typeof raw.freeText === 'boolean' ? raw.freeText : undefined, amount,
         merchant: optStr(raw.merchant), remember, topic: optStr(raw.topic), author: author(raw.author),
         attachments: attachments(raw.attachments), imageUrl: optStr(raw.imageUrl) };
     }

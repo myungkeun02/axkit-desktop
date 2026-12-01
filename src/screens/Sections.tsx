@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/context';
 import { PairForm } from './Connect';
 import { recorder, useRecorder } from '../app/recorder';
-import { errorText, hasFeature, hasView, viewActions } from '../core/api';
+import { errorText, hasAction, hasFeature, hasView, viewActions } from '../core/api';
 import { clock, dollars, duration, relative, shiftMonth, upcoming, won, ymd } from '../core/format';
 import { connectionLabel } from '../core/session';
 import {
@@ -611,6 +611,7 @@ export function Usage() {
 export function Providers() {
   const { session } = useApp();
   const [state, reload] = useLoad(() => session.api.view<ProvidersView>('providers'), []);
+  const canConnect = hasFeature(session.capabilities, 'ai-connect');
   const [connecting, setConnecting] = useState<Provider | null>(null);
   const [disconnecting, setDisconnecting] = useState<Provider | null>(null);
   return (
@@ -623,14 +624,14 @@ export function Providers() {
               {data.providers.map((p) => (
                 <Row key={p.id} title={p.label}
                   detail={[p.detail ?? (p.connected ? '연결됨' : '연결 안 됨'), p.keyHint, p.kind === 'subscription' ? '로그인은 맥에서 해요' : null].filter(Boolean).join(' · ')}
-                  trailing={p.kind === 'api_key'
+                  trailing={canConnect && p.kind === 'api_key'
                     ? p.connected ? <Button kind="danger" small onClick={() => setDisconnecting(p)}>끊기</Button> : <Button kind="primary" small onClick={() => setConnecting(p)}>연결</Button>
                     : <span className="dot" style={{ background: p.connected ? 'var(--green)' : 'var(--text3)' }} />} />
               ))}
             </List>
           </Panel>
-          {connecting && <KeySheet provider={connecting} onClose={() => setConnecting(null)} onDone={reload} />}
-          {disconnecting && (
+          {canConnect && connecting && <KeySheet provider={connecting} onClose={() => setConnecting(null)} onDone={reload} />}
+          {canConnect && disconnecting && (
             <Sheet title={`${disconnecting.label} 연결을 끊을까요?`} onClose={() => setDisconnecting(null)}>
               <div>맥에 저장된 키가 지워져요. 비서는 다른 AI를 써요.</div>
               <Button kind="danger" full onClick={async () => {
@@ -670,6 +671,8 @@ function KeySheet({ provider, onClose, onDone }: { provider: Provider; onClose: 
 export function ModelTiers() {
   const { session } = useApp();
   const [state, reload] = useLoad(() => session.api.view<ModelTiersView>('modeltiers'), []);
+  const canPurpose = hasAction(session.capabilities, 'modeltiers', 'purpose');
+  const canRank = hasAction(session.capabilities, 'modeltiers', 'rank');
   const [reordering, setReordering] = useState(false);
   const act = async (action: string, body: Record<string, unknown>) => {
     try { await session.api.viewAction('modeltiers', action, body); } catch (e) { session.say(errorText(e)); }
@@ -677,45 +680,48 @@ export function ModelTiers() {
   };
   return (
     <Loaded value={state} retry={reload}>
-      {(data) => (
-        <>
-          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-            <div className="secondary" style={{ flex: 1, padding: '0 4px' }}>일마다 어느 등급의 AI를 쓸지 정해요. 같은 등급 안에서는 위에 있는 모델부터 쓰고, 막히면 다음 모델로 넘어가요.</div>
-            <Button kind="secondary" small onClick={() => setReordering(!reordering)}>{reordering ? '완료' : '순서 바꾸기'}</Button>
-          </div>
-          <Panel>
-            <CardHeader title="용도별 등급" />
-            <List>
-              {data.purposes.map((p) => (
-                <Row key={p.id} title={p.label} detail={[p.detail, p.calls7d !== undefined ? `최근 7일 ${p.calls7d}번` : null].filter(Boolean).join(' · ')}
-                  trailing={
-                    <select className="btn secondary small" style={{ appearance: 'none', paddingRight: 12 }} value={p.tier} aria-label={`${p.label} 등급`}
-                      onChange={(e) => void act('purpose', { id: p.id, tier: e.target.value })}>
-                      {data.tiers.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                    </select>
-                  } />
-              ))}
-            </List>
-          </Panel>
-          {data.tiers.map((t) => (
-            <Panel key={t.id}>
-              <CardHeader title={t.label} subtitle={t.summary} />
+      {(data) => {
+        const tierLabel = (id: string) => data.tiers.find((t) => t.id === id)?.label ?? id;
+        return (
+          <>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+              <div className="secondary" style={{ flex: 1, padding: '0 4px' }}>일마다 어느 등급의 AI를 쓸지 정해요. 같은 등급 안에서는 위에 있는 모델부터 쓰고, 막히면 다음 모델로 넘어가요.</div>
+              {canRank && <Button kind="secondary" small onClick={() => setReordering(!reordering)}>{reordering ? '완료' : '순서 바꾸기'}</Button>}
+            </div>
+            <Panel>
+              <CardHeader title="용도별 등급" />
               <List>
-                {t.models.map((m, i) => (
-                  <Row key={m.id} title={`${i + 1}. ${m.label}`} titleClass={m.available === false ? 'secondary' : undefined}
-                    detail={[m.provider, m.note, m.available === false ? '연결 안 됨' : null].filter(Boolean).join(' · ')}
-                    trailing={reordering ? (
-                      <span style={{ display: 'flex', gap: 6 }}>
-                        <Button kind="secondary" small disabled={i === 0} title="위로" onClick={() => { const ids = t.models.map((x) => x.id); [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; void act('rank', { tier: t.id, order: ids }); }}>위로</Button>
-                        <Button kind="secondary" small disabled={i === t.models.length - 1} title="아래로" onClick={() => { const ids = t.models.map((x) => x.id); [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; void act('rank', { tier: t.id, order: ids }); }}>아래로</Button>
-                      </span>
-                    ) : undefined} />
+                {data.purposes.map((p) => (
+                  <Row key={p.id} title={p.label} detail={[p.detail, p.calls7d !== undefined ? `최근 7일 ${p.calls7d}번` : null].filter(Boolean).join(' · ')}
+                    trailing={canPurpose ? (
+                      <select className="btn secondary small" style={{ appearance: 'none', paddingRight: 12 }} value={p.tier} aria-label={`${p.label} 등급`}
+                        onChange={(e) => void act('purpose', { id: p.id, tier: e.target.value })}>
+                        {data.tiers.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                      </select>
+                    ) : <span className="tier-badge">{tierLabel(p.tier)}</span>} />
                 ))}
               </List>
             </Panel>
-          ))}
-        </>
-      )}
+            {data.tiers.map((t) => (
+              <Panel key={t.id}>
+                <CardHeader title={t.label} subtitle={t.summary} />
+                <List>
+                  {t.models.map((m, i) => (
+                    <Row key={m.id} title={`${i + 1}. ${m.label}`} titleClass={m.available === false ? 'secondary' : undefined}
+                      detail={[m.provider, m.note, m.available === false ? '연결 안 됨' : null].filter(Boolean).join(' · ')}
+                      trailing={canRank && reordering ? (
+                        <span style={{ display: 'flex', gap: 6 }}>
+                          <Button kind="secondary" small disabled={i === 0} title="위로" onClick={() => { const ids = t.models.map((x) => x.id); [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; void act('rank', { tier: t.id, order: ids }); }}>위로</Button>
+                          <Button kind="secondary" small disabled={i === t.models.length - 1} title="아래로" onClick={() => { const ids = t.models.map((x) => x.id); [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; void act('rank', { tier: t.id, order: ids }); }}>아래로</Button>
+                        </span>
+                      ) : undefined} />
+                  ))}
+                </List>
+              </Panel>
+            ))}
+          </>
+        );
+      }}
     </Loaded>
   );
 }

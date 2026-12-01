@@ -1,11 +1,12 @@
 import { cardTitle, cleanText } from '../core/chatText';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useApp } from '../app/context';
 import { hasView } from '../core/api';
 import { closedLabel, opensInApp, optionsFor } from '../core/cards';
-import type { CardEvent, CardOption } from '../core/events';
+import type { CardEvent, CardForm, CardOption, CardSelect } from '../core/events';
 import { clock, relative } from '../core/format';
 import { allBots } from '../core/views';
+import { openLink } from '../platform/tauri';
 import { BotAvatar } from '../ui/BotAvatar';
 import { Check, Empty, Icon, Segmented } from '../ui/kit';
 import { Banners } from './Banners';
@@ -65,7 +66,11 @@ export function Approvals() {
             {view === 'auto' ? <AutonomyScreen embedded /> : current ? (
               <>
                 <CardPanel key={current.cardId + ':' + current.seq} card={current} keyboard />
-                {view === 'open' && <div className="footnote" style={{ textAlign: 'center' }}>숫자 키로 고르고, ↑↓로 다른 결재로 옮겨요.</div>}
+                {view === 'open' && (
+                  <div className="footnote" style={{ textAlign: 'center' }}>
+                    {optionsFor(current).length > 0 ? '숫자 키로 고르고, ↑↓로 다른 결재로 옮겨요.' : '↑↓로 다른 결재로 옮겨요.'}
+                  </div>
+                )}
               </>
             ) : (
               <Empty icon={Icon.seal} title="지금은 결재할 게 없어요" message={'비서나 팀이 "이거 어떻게 할까요?" 하고 물어보면 여기에 올라와요.'} />
@@ -98,7 +103,7 @@ function CardRow({ card, selected, onSelect }: { card: CardEvent; selected: bool
   );
 }
 
-/** One 결재: context → short question → pictures → choices (one per line) → "앞으로는 알아서" → text box (always there). */
+/** One 결재: context → short question → pictures/links → selects/form/choices → "앞으로는 알아서" → text box. */
 export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compact?: boolean; keyboard?: boolean }) {
   const { session, go } = useApp();
   const [busy, setBusy] = useState<string | null>(null);
@@ -109,6 +114,7 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
   const options = optionsFor(card);
   const canWrite = card.freeText !== false;
   const trimmed = text.trim();
+  const httpsLinks = (card.links ?? []).filter((l) => l.url.startsWith('https://'));
 
   const choose = async (o: CardOption) => {
     if (busy) return;
@@ -117,6 +123,18 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
     if (screen) { go({ section: screen }); return; }
     setBusy(o.id);
     await session.answerOption(card, o, remember);
+    setBusy(null);
+  };
+  const submitSelect = async (id: string, values: string[]) => {
+    if (busy || !values.length) return;
+    setBusy(`select:${id}`);
+    await session.answer(card, { select: { id, values } });
+    setBusy(null);
+  };
+  const submitForm = async (id: string, fields: Record<string, string>) => {
+    if (busy) return;
+    setBusy(`form:${id}`);
+    await session.answer(card, { form: { id, fields } });
     setBusy(null);
   };
   const write = async () => {
@@ -128,10 +146,10 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
   };
 
   useEffect(() => {
-    if (!keyboard || !isOpen) return;
+    if (!keyboard || !isOpen || !options.length) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
       const n = Number(e.key);
       if (n >= 1 && n <= options.length) { e.preventDefault(); void choose(options[n - 1]); }
     };
@@ -151,8 +169,21 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
       {card.note && cleanText(card.note) && cleanText(card.note) !== cardTitle(card.summary, card.note) && <div className="context selectable">{cleanText(card.note)}</div>}
       <div className="question selectable">{cardTitle(card.summary, card.note)}</div>
       {(card.attachments?.length || card.imageUrl) ? <Pictures attachments={card.attachments} imageUrl={card.imageUrl} size={compact ? 140 : 260} /> : null}
+      {httpsLinks.length > 0 && (
+        <div className="card-links">
+          {httpsLinks.map((l) => (
+            <a key={l.url} className="link" style={{ fontSize: 13 }} title={l.url} onClick={() => void openLink(l.url)}>{l.label}</a>
+          ))}
+        </div>
+      )}
       {isOpen ? (
         <div className="answers">
+          {card.selects?.map((s) => (
+            <CardSelectBox key={s.id} select={s} busy={busy !== null} submitting={busy === `select:${s.id}`} onSubmit={(values) => void submitSelect(s.id, values)} />
+          ))}
+          {card.form && (
+            <CardFormBox form={card.form} busy={busy !== null} submitting={busy === `form:${card.form.id}`} onSubmit={(fields) => void submitForm(card.form!.id, fields)} />
+          )}
           {options.map((o, i) => (
             <button key={o.id} className={`btn full ${kind(o)}`} disabled={busy !== null} onClick={() => void choose(o)} title={o.detail}>
               {keyboard && <span className="key-hint">{i + 1}</span>}
@@ -160,7 +191,7 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
               {busy === o.id && <span className="spinner" />}
             </button>
           ))}
-          {card.remember && (
+          {card.remember && options.length > 0 && (
             <div style={{ marginTop: 2 }}>
               <Check on={remember} onChange={setRemember}>{card.remember.label}</Check>
               {card.remember.detail && <div className="footnote" style={{ marginLeft: 30 }}>{card.remember.detail}</div>}
@@ -184,5 +215,74 @@ export function CardPanel({ card, compact, keyboard }: { card: CardEvent; compac
         </div>
       )}
     </div>
+  );
+}
+
+function CardSelectBox({ select, busy, submitting, onSubmit }: { select: CardSelect; busy: boolean; submitting: boolean; onSubmit: (values: string[]) => void }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const toggle = (id: string) => {
+    if (select.multiple) {
+      setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    } else {
+      setPicked([id]);
+    }
+  };
+  return (
+    <div className="card-select" role={select.multiple ? 'group' : 'radiogroup'} aria-label={select.label ?? '선택'}>
+      {select.label && <div className="footnote bold">{select.label}{select.multiple ? ' (여러 개 고를 수 있어요)' : ''}</div>}
+      <div className="card-select-list">
+        {select.options.map((o) => {
+          const on = picked.includes(o.id);
+          return (
+            <button key={o.id} type="button" role={select.multiple ? 'checkbox' : 'radio'} aria-checked={on}
+              className={`card-select-opt${on ? ' on' : ''}`} disabled={busy} onClick={() => toggle(o.id)}>
+              <span className={`card-select-mark${select.multiple ? ' multi' : ''}`} aria-hidden>{on ? '✓' : ''}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span className="bold" style={{ display: 'block' }}>{o.label}</span>
+                {o.detail && <span className="footnote" style={{ display: 'block' }}>{o.detail}</span>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <button type="button" className="btn full primary" disabled={busy || picked.length === 0} onClick={() => onSubmit(picked)}>
+        <span style={{ flex: 1 }}>선택 보내기{select.multiple && picked.length > 0 ? ` (${picked.length}개)` : ''}</span>
+        {submitting && <span className="spinner" />}
+      </button>
+    </div>
+  );
+}
+
+function CardFormBox({ form, busy, submitting, onSubmit }: { form: CardForm; busy: boolean; submitting: boolean; onSubmit: (fields: Record<string, string>) => void }) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(form.fields.map((f) => [f.id, f.value ?? '']))
+  );
+  const missingRequired = form.fields.some((f) => f.required && !(values[f.id] ?? '').trim());
+  const set = (id: string, value: string) => setValues((prev) => ({ ...prev, [id]: value }));
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (busy || missingRequired) return;
+    onSubmit(values);
+  };
+  return (
+    <form className="card-form" onSubmit={submit}>
+      {form.title && <div className="bold" style={{ fontSize: '0.875rem' }}>{form.title}</div>}
+      {form.fields.map((f) => (
+        <label key={f.id} className="form-label">
+          <span>{f.label}{f.required && <span className="red" aria-label="필수"> *</span>}</span>
+          {f.multiline ? (
+            <textarea className="field" rows={3} placeholder={f.placeholder} value={values[f.id] ?? ''} required={f.required} disabled={busy}
+              onChange={(e) => set(f.id, e.target.value)} />
+          ) : (
+            <input className="field" type="text" placeholder={f.placeholder} value={values[f.id] ?? ''} required={f.required} disabled={busy}
+              onChange={(e) => set(f.id, e.target.value)} />
+          )}
+        </label>
+      ))}
+      <button type="submit" className="btn full primary" disabled={busy || missingRequired}>
+        <span style={{ flex: 1 }}>{form.submitLabel || '보내기'}</span>
+        {submitting && <span className="spinner" />}
+      </button>
+    </form>
   );
 }

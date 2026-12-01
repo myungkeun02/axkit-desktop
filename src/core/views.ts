@@ -44,10 +44,42 @@ export const showsMeeting = (g: BotGroup) =>
   !!g.meetingChannel && ((g.teams?.length ?? 0) > 1 || (!g.teams?.length && (g.bots?.length ?? 0) > 1));
 
 /** ax-hq `channels` view (§7.2): every room, including company rooms like 결재·브리핑·장애·로그. */
-export interface Channel { id: string; label: string; kind?: string; group?: string; writable?: boolean; lastSeq?: number; count?: number }
+export interface Channel {
+  id: string;
+  label: string;
+  kind?: string;
+  group?: string;
+  writable?: boolean;
+  lastSeq?: number;
+  count?: number;
+  readSeq?: number;
+  unread?: number;
+  preview?: string;
+}
+export interface ChannelsView { channels: Channel[] }
+const finiteNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 export const channelsOf = (raw: unknown): Channel[] => {
   const list = (raw as { channels?: unknown })?.channels;
-  return Array.isArray(list) ? (list as Channel[]).filter((c) => typeof c?.id === 'string' && typeof c?.label === 'string') : [];
+  if (!Array.isArray(list)) return [];
+  const out: Channel[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const c = item as Record<string, unknown>;
+    if (typeof c.id !== 'string' || typeof c.label !== 'string') continue;
+    out.push({
+      id: c.id,
+      label: c.label,
+      kind: typeof c.kind === 'string' ? c.kind : undefined,
+      group: typeof c.group === 'string' ? c.group : undefined,
+      writable: typeof c.writable === 'boolean' ? c.writable : undefined,
+      lastSeq: finiteNum(c.lastSeq),
+      count: finiteNum(c.count),
+      readSeq: finiteNum(c.readSeq),
+      unread: finiteNum(c.unread),
+      preview: typeof c.preview === 'string' ? c.preview : undefined,
+    });
+  }
+  return out;
 };
 export const RANK_LABEL: Record<Rank, string> = { lead: '팀장', staff: '직원', reviewer: '검수' };
 export const TIERS: Tier[] = ['S', 'A', 'B', 'C'];

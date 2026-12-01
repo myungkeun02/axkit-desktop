@@ -43,6 +43,8 @@ pub struct Connection {
     source: RwLock<Option<Source>>,
     creds: RwLock<Option<Credentials>>,
     problem: RwLock<Option<String>>,
+    /// Candidate local token files (newest-first) when using local discovery.
+    candidates: RwLock<Vec<PathBuf>>,
     vault: Box<dyn Vault>,
     /// The Keychain is read once (each read can ask the owner after an update); later reads use this.
     saved: RwLock<Option<remote::Saved>>,
@@ -90,7 +92,17 @@ impl Connection {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("stream client");
-        Self { source: RwLock::new(None), creds: RwLock::new(None), problem: RwLock::new(None), vault, saved: RwLock::new(None), device_name: RwLock::new(None), http, stream_http }
+        Self {
+            source: RwLock::new(None),
+            creds: RwLock::new(None),
+            problem: RwLock::new(None),
+            candidates: RwLock::new(Vec::new()),
+            vault,
+            saved: RwLock::new(None),
+            device_name: RwLock::new(None),
+            http,
+            stream_http,
+        }
     }
 
     pub async fn source(&self) -> Option<Source> {
@@ -161,7 +173,12 @@ impl Connection {
         let saved = self.saved.read().await.clone();
         match saved.and_then(|s| Some((remote::allowed_base(&s.base_url).ok()?, s))) {
             Some((base, s)) => {
-                *self.creds.write().await = Some(Credentials { base, token: s.token });
+                *self.creds.write().await = Some(Credentials {
+                    base,
+                    token: s.token,
+                    cf_client_id: s.cf_client_id,
+                    cf_client_secret: s.cf_client_secret,
+                });
                 *self.device_name.write().await = Some(s.device_name).filter(|n| !n.is_empty());
                 *self.problem.write().await = None;
             }
@@ -185,7 +202,13 @@ impl Connection {
     pub async fn forget_remote(&self) -> Info {
         if let Some(s) = self.saved.read().await.clone() {
             if let Some(url) = remote::allowed_base(&s.base_url).ok().and_then(|b| b.join("m/v1/app/unpair").ok()) {
-                let _ = self.http.post(url).bearer_auth(&s.token).timeout(Duration::from_secs(5)).send().await;
+                let mut req = self.http.post(url).bearer_auth(&s.token).timeout(Duration::from_secs(5));
+                if let (Some(id), Some(secret)) = (s.cf_client_id.as_deref(), s.cf_client_secret.as_deref()) {
+                    req = req
+                        .header("CF-Access-Client-Id", id)
+                        .header("CF-Access-Client-Secret", secret);
+                }
+                let _ = req.send().await;
             }
         }
         self.vault.forget();
@@ -222,17 +245,53 @@ impl Connection {
 
     /// Use the token file (again). Called at start, by "다시 연결" and after a 401.
     pub async fn use_token_file(&self) -> Info {
-        self.use_token_file_at(token::default_path()).await
+        self.use_token_files(token::candidate_paths()).await
     }
 
     pub async fn use_token_file_at(&self, path: Option<PathBuf>) -> Info {
-        let Some(path) = path else {
+        self.use_token_files(path.into_iter().collect()).await
+    }
+
+    /// Pick the best token file from `candidates`: ordered newest-first (`updatedAt`/`issuedAt`/mtime),
+    /// and when multiple valid files exist, prefer the first one whose loopback server answers 200 OK.
+    pub async fn use_token_files(&self, candidates: Vec<PathBuf>) -> Info {
+        let ordered = token::order_candidates(candidates);
+        *self.candidates.write().await = ordered.clone();
+        if ordered.is_empty() {
             *self.problem.write().await = Some("홈 폴더를 찾지 못했어요.".into());
             return self.info().await;
-        };
-        *self.source.write().await = Some(Source::TokenFile(path.clone()));
-        self.reload_token_file(&path).await;
+        }
+        let valid: Vec<(PathBuf, Credentials)> = ordered
+            .iter()
+            .filter_map(|p| token::read(p).ok().map(|c| (p.clone(), c)))
+            .collect();
+        if valid.len() > 1 {
+            for (path, creds) in &valid {
+                if self.probe_alive(creds).await {
+                    *self.source.write().await = Some(Source::TokenFile(path.clone()));
+                    *self.creds.write().await = Some(creds.clone());
+                    *self.problem.write().await = None;
+                    return self.info().await;
+                }
+            }
+        }
+        if let Some((path, creds)) = valid.into_iter().next() {
+            *self.source.write().await = Some(Source::TokenFile(path));
+            *self.creds.write().await = Some(creds);
+            *self.problem.write().await = None;
+            return self.info().await;
+        }
+        let first = ordered[0].clone();
+        *self.source.write().await = Some(Source::TokenFile(first.clone()));
+        self.reload_token_file(&first).await;
         self.info().await
+    }
+
+    /// Fast loopback liveness check (`GET m/v1/app/status`) to avoid sticking to a dead/stale token file.
+    async fn probe_alive(&self, creds: &Credentials) -> bool {
+        let Ok(url) = creds.base.join("m/v1/app/status") else { return false };
+        let req = creds.apply_auth(self.http.get(url)).timeout(Duration::from_secs(2));
+        req.send().await.is_ok_and(|res| res.status().is_success())
     }
 
     async fn reload_token_file(&self, path: &PathBuf) -> bool {
@@ -268,15 +327,38 @@ impl Connection {
         let body: serde_json::Value = res.json().await.map_err(|_| "가짜 맥의 답을 읽지 못했어요.".to_string())?;
         let token = body.get("token").and_then(|t| t.as_str()).ok_or("가짜 맥이 토큰을 주지 않았어요.")?;
         *self.source.write().await = Some(Source::Mock(url.to_string()));
-        *self.creds.write().await = Some(Credentials { base: url, token: token.to_string() });
+        *self.creds.write().await = Some(Credentials { base: url, token: token.to_string(), cf_client_id: None, cf_client_secret: None });
         *self.problem.write().await = None;
         Ok(self.info().await)
     }
 
-    /// After a 401 from the Mac: a restarted server wrote a new token. Returns true when the token changed.
+    /// After a 401 from the Mac: a restarted server wrote a new token (possibly into another local candidate file).
+    /// Returns true only when we found changed credentials or a verified live alternate file (never ping-ponging).
     pub async fn refresh_after_401(&self) -> bool {
         match self.source().await {
-            Some(Source::TokenFile(path)) => self.reload_token_file(&path).await,
+            Some(Source::TokenFile(path)) => {
+                if self.reload_token_file(&path).await {
+                    return true;
+                }
+                let current = self.credentials().await;
+                let candidates = token::order_candidates(self.candidates.read().await.clone());
+                for other in candidates {
+                    if other == path {
+                        continue;
+                    }
+                    let Ok(creds) = token::read(&other) else { continue };
+                    if current.as_ref() == Some(&creds) {
+                        continue;
+                    }
+                    if self.probe_alive(&creds).await {
+                        *self.source.write().await = Some(Source::TokenFile(other));
+                        *self.creds.write().await = Some(creds);
+                        *self.problem.write().await = None;
+                        return true;
+                    }
+                }
+                false
+            }
             // Another Mac: no file to re-read; the token is good until the owner pairs again.
             Some(Source::Remote) => false,
             Some(Source::Mock(base)) => {
@@ -294,6 +376,10 @@ impl Connection {
             "맥이 이 앱의 연결을 받지 않아요. ax-kit를 다시 켜 주세요."
         };
         *self.problem.write().await = Some(words.into());
+    }
+
+    pub async fn mark_locked(&self) {
+        *self.problem.write().await = Some("인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.".into());
     }
 
     /// One call to `{base}/m/v1/app/<path>`, retried once with a re-read token after a 401.
@@ -316,7 +402,7 @@ impl Connection {
                 url.query_pairs_mut().extend_pairs(pairs);
             }
             let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-            let mut req = self.http.request(method, url).bearer_auth(&creds.token);
+            let mut req = creds.apply_auth(self.http.request(method, url));
             // §30: whisper.cpp on the Mac takes a while for a few minutes of speech.
             if path == "dictation" {
                 req = req.timeout(Duration::from_secs(120));
@@ -339,6 +425,8 @@ impl Connection {
             }
             if status == StatusCode::UNAUTHORIZED {
                 self.mark_unauthorized().await;
+            } else if status == StatusCode::LOCKED {
+                self.mark_locked().await;
             }
             return Ok(Reply { status: status.as_u16(), bytes });
         }
@@ -420,7 +508,7 @@ mod tests {
     async fn uses_the_paired_mac_and_forgets_it() {
         let port = fake_server("remote-token").await;
         let vault = remote::Memory::default();
-        vault.save(&remote::Saved { v: 1, base_url: format!("http://127.0.0.1:{port}/"), token: "remote-token".into(), device_id: "d_1".into(), device_name: "작업용 맥북".into(), rotated_at: remote::now_secs() }).unwrap();
+        vault.save(&remote::Saved { v: 1, base_url: format!("http://127.0.0.1:{port}/"), token: "remote-token".into(), device_id: "d_1".into(), device_name: "작업용 맥북".into(), rotated_at: remote::now_secs(), cf_client_id: None, cf_client_secret: None }).unwrap();
         let conn = Connection::with_vault(Box::new(vault));
         let info = conn.start().await;
         assert_eq!((info.mode, info.connected, info.device_name.as_deref()), ("remote", true, Some("작업용 맥북")));
@@ -442,5 +530,65 @@ mod tests {
         for bad in ["", "/status", "../m/p/x", "views/../../x", "views//x", "http://evil", "views/a?b=c", "a%2F..%2Fb", "x y"] {
             assert!(!is_safe_path(bad), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn picks_live_token_file_among_multiple_candidates() {
+        let live_port = fake_server("live-token").await;
+        let dead_port = fake_server("other-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let kit = dir.path().join("kit.token");
+        let hq = dir.path().join("hq.token");
+        // Even if kit.token has a newer timestamp, it holds a stale token (401) while hq.token is alive (200).
+        std::fs::write(&kit, format!(r#"{{"v":1,"baseUrl":"http://127.0.0.1:{dead_port}","token":"stale","updatedAt":"2026-12-02T00:00:00Z"}}"#)).unwrap();
+        std::fs::write(&hq, format!(r#"{{"v":1,"baseUrl":"http://127.0.0.1:{live_port}","token":"live-token","updatedAt":"2026-12-01T00:00:00Z"}}"#)).unwrap();
+        let conn = Connection::new();
+        let info = conn.use_token_files(vec![kit, hq.clone()]).await;
+        assert!(info.connected);
+        assert_eq!(info.token_file.as_deref(), Some(hq.display().to_string().as_str()));
+        assert_eq!(conn.call("GET", "status", &HashMap::new(), &[], None).await.unwrap().status, 200);
+    }
+
+    #[tokio::test]
+    async fn sends_cf_access_headers_and_marks_423_locked() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for status in ["200 OK", "423 Locked"] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let body = if status.starts_with("200") { r#"{"ok":true}"# } else { r#"{"ok":false,"error":"locked"}"# };
+                let resp = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+            seen
+        });
+        let vault = remote::Memory::default();
+        vault.save(&remote::Saved {
+            v: 1,
+            base_url: format!("http://127.0.0.1:{port}/"),
+            token: "remote-tok".into(),
+            device_id: "d_1".into(),
+            device_name: "맥북".into(),
+            rotated_at: remote::now_secs(),
+            cf_client_id: Some("cid-test".into()),
+            cf_client_secret: Some("csec-test".into()),
+        }).unwrap();
+        let conn = Connection::with_vault(Box::new(vault));
+        conn.start().await;
+        assert_eq!(conn.call("GET", "status", &HashMap::new(), &[], None).await.unwrap().status, 200);
+        assert_eq!(conn.call("GET", "status", &HashMap::new(), &[], None).await.unwrap().status, 423);
+        assert_eq!(
+            conn.info().await.problem.as_deref(),
+            Some("인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.")
+        );
+        let reqs = h.await.unwrap();
+        let first = reqs[0].to_ascii_lowercase();
+        assert!(first.contains("cf-access-client-id: cid-test"));
+        assert!(first.contains("cf-access-client-secret: csec-test"));
     }
 }

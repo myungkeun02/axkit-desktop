@@ -159,6 +159,12 @@ async fn run(app: AppHandle, conn: Arc<Connection>, last: Arc<AtomicU64>, bytes:
                 let _ = conn.refresh_after_401().await;
                 continue;
             }
+            Outcome::Locked => {
+                conn.mark_locked().await;
+                emit_state(&app, "locked", Some(60));
+                pause(60, &kick).await;
+                continue;
+            }
         }
         backoff = next_backoff(backoff);
         emit_state(&app, "waiting", Some(backoff));
@@ -174,16 +180,15 @@ enum Outcome {
     Ended,
     Failed,
     Unauthorized,
+    Locked,
 }
 
 async fn once(app: &AppHandle, conn: &Connection, last: &AtomicU64, bytes: &AtomicU64) -> (Outcome, bool) {
     let Some(creds) = conn.credentials().await else { return (Outcome::Failed, false) };
     let Ok(url) = creds.base.join("m/v1/app/stream") else { return (Outcome::Failed, false) };
     let seq = last.load(Ordering::SeqCst);
-    let res = conn
-        .stream_http
-        .get(url)
-        .bearer_auth(&creds.token)
+    let res = creds
+        .apply_auth(conn.stream_http.get(url))
         .header("Accept", "text/event-stream")
         .header("Last-Event-ID", seq.to_string())
         .send()
@@ -191,6 +196,9 @@ async fn once(app: &AppHandle, conn: &Connection, last: &AtomicU64, bytes: &Atom
     let Ok(res) = res else { return (Outcome::Failed, false) };
     if res.status().as_u16() == 401 {
         return (Outcome::Unauthorized, false);
+    }
+    if res.status().as_u16() == 423 {
+        return (Outcome::Locked, false);
     }
     if !res.status().is_success() {
         return (Outcome::Failed, false);

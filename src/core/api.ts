@@ -11,7 +11,7 @@ export interface Transport {
   upload(path: string, bytes: Uint8Array, headers: Record<string, string>): Promise<RawReply>;
 }
 
-export type ApiErrorKind = 'unauthorized' | 'gone' | 'rateLimited' | 'notFound' | 'badRequest' | 'server' | 'offline' | 'decoding';
+export type ApiErrorKind = 'unauthorized' | 'locked' | 'gone' | 'rateLimited' | 'notFound' | 'badRequest' | 'server' | 'offline' | 'decoding';
 
 export class ApiError extends Error {
   /** The Mac's own plain-language reason, when it sends one (`{ok:false, error, message}`). */
@@ -27,6 +27,7 @@ export class ApiError extends Error {
 export function friendly(kind: ApiErrorKind): string {
   switch (kind) {
     case 'unauthorized': return '맥이 이 앱의 연결을 받지 않아요. ax-kit를 다시 켜 주세요.';
+    case 'locked': return '인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.';
     case 'gone': return '이미 처리된 결재예요.';
     case 'rateLimited': return '잠깐 너무 많이 보냈어요. 조금 뒤에 다시 해 주세요.';
     case 'notFound': return '맥에 아직 이 기능이 없어요.';
@@ -70,6 +71,7 @@ export class ApiClient {
     if (s === 401) throw new ApiError(reply.body === null ? 'offline' : 'unauthorized', s, code);
     if (s === 404) throw new ApiError('notFound', s, code);
     if (s === 410) throw new ApiError('gone', s, code);
+    if (s === 423) throw new ApiError('locked', s, code);
     if (s === 429) throw new ApiError('rateLimited', s, code);
     if (s === 400 || s === 413) throw new ApiError('badRequest', s, code, said);
     if (s === 0) throw new ApiError('offline', s, code);
@@ -188,3 +190,4 @@ export const hasView = (c: Capabilities, v: string) => c.views.some((x) => x.nam
 /** Sharing a file into a team or bot room (`x-channel`), not only the main chat. */
 export const canShareIn = (c: Capabilities, room: string) => hasFeature(c, 'share') && (!room || hasFeature(c, 'share-rooms'));
 export const viewActions = (c: Capabilities, v: string) => c.views.find((x) => x.name === v)?.actions ?? [];
+export const hasAction = (c: Capabilities, v: string, action: string) => viewActions(c, v).includes(action);

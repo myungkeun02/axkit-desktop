@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allTeams, botFor, modelLine, rowMessage, rowQuery, teamModels, groupForMeeting, showsMeeting, teamFor, teamMembers, type BotsView } from './views';
+import { allTeams, botFor, channelsOf, modelLine, rowMessage, rowQuery, teamModels, groupForMeeting, showsMeeting, teamFor, teamMembers, type BotsView } from './views';
 
 const bots: BotsView = {
   groups: [
@@ -64,5 +64,23 @@ describe('rowQuery (§38)', () => {
     expect(rowQuery({ title: 'x', query: { a: { b: 1 }, c: null } })).toEqual({});
     expect(rowQuery({ title: '파일' })).toBeUndefined();
     expect(rowQuery({ title: 'x', query: ['a'] })).toBeUndefined();
+  });
+});
+
+describe('channelsOf', () => {
+  it('decodes readSeq, unread, preview and drops malformed fields', () => {
+    const ch = channelsOf({
+      channels: [
+        { id: '', label: '비서', kind: 'main', writable: true, lastSeq: 20, readSeq: 18, unread: 2, preview: '안녕하세요' },
+        { id: 'dev', label: '개발팀', kind: 'team', group: '회사', lastSeq: 10, count: 5, readSeq: 10, unread: 0, preview: '배포 끝' },
+        { id: 'bad-fields', label: '기타', readSeq: '10', unread: Number.NaN, preview: 123 },
+        { id: 99, label: 'ignored' },
+      ],
+    });
+    expect(ch).toEqual([
+      { id: '', label: '비서', kind: 'main', group: undefined, writable: true, lastSeq: 20, count: undefined, readSeq: 18, unread: 2, preview: '안녕하세요' },
+      { id: 'dev', label: '개발팀', kind: 'team', group: '회사', writable: undefined, lastSeq: 10, count: 5, readSeq: 10, unread: 0, preview: '배포 끝' },
+      { id: 'bad-fields', label: '기타', kind: undefined, group: undefined, writable: undefined, lastSeq: undefined, count: undefined, readSeq: undefined, unread: undefined, preview: undefined },
+    ]);
   });
 });

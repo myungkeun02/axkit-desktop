@@ -3,7 +3,7 @@ import { cardTitle, cleanText, previewText } from '../core/chatText';
 import { buildFeed, type Entry, type Folded, type Row } from '../core/roomFeed';
 import { useApp } from '../app/context';
 import { canShareIn, hasFeature } from '../core/api';
-import { closedLabel, opensInApp, optionsFor } from '../core/cards';
+import { closedLabel, hasInteractiveInputs, opensInApp, optionsFor } from '../core/cards';
 import { answeredOption, cardEcho, liveChoicesSeq } from '../core/chatChoices';
 import type { Attachment, CardEvent, CardOption, Choice, DelegationEvent, MessageEvent, NoticeEvent } from '../core/events';
 import { clock, fileSize, subject } from '../core/format';
@@ -577,6 +577,8 @@ function CardTalk({ card, room, faces }: { card: CardEvent; room: string; faces:
   const open = session.timeline.isOpen(card.cardId);
   const closure = session.timeline.closure(card.cardId);
   const options = optionsFor(card);
+  const interactive = hasInteractiveInputs(card);
+  const httpsLinks = (card.links ?? []).filter((l) => l.url.startsWith('https://'));
   const picked = answeredOption(card, closure);
   const echo = cardEcho(card, closure);
   const who = card.author?.name ?? (room ? session.roomTitle(room) : session.assistantName);
@@ -604,16 +606,32 @@ function CardTalk({ card, room, faces }: { card: CardEvent; room: string; faces:
             {context && <div className="selectable" style={{ whiteSpace: 'pre-wrap' }}>{context}</div>}
             <div className="selectable bold">{cardTitle(card.summary, card.note)}</div>
             {(card.attachments?.length || card.imageUrl) ? <Pictures attachments={card.attachments} imageUrl={card.imageUrl} size={160} /> : null}
-            <div className="bubble-choices">
-              <div className={`choices${open ? '' : ' done'}`}>
-                {options.map((o) => (
-                  <button key={o.id} className={`choice${o.tone === 'danger' ? ' danger' : ''}${picked === o.id ? ' on' : ''}`} disabled={!open || busy !== null}
-                    aria-pressed={picked === o.id} title={o.detail} onClick={() => void pick(o)}>
-                    {o.label}{busy === o.id && <span className="spinner" style={{ marginLeft: 6 }} />}
-                  </button>
+            {httpsLinks.length > 0 && (
+              <div className="card-links">
+                {httpsLinks.map((l) => (
+                  <a key={l.url} className="link" style={{ fontSize: 13 }} title={l.url} onClick={() => void openLink(l.url)}>{l.label}</a>
                 ))}
               </div>
-            </div>
+            )}
+            {options.length > 0 && (
+              <div className="bubble-choices">
+                <div className={`choices${open ? '' : ' done'}`}>
+                  {options.map((o) => (
+                    <button key={o.id} className={`choice${o.tone === 'danger' ? ' danger' : ''}${picked === o.id ? ' on' : ''}`} disabled={!open || busy !== null}
+                      aria-pressed={picked === o.id} title={o.detail} onClick={() => void pick(o)}>
+                      {o.label}{busy === o.id && <span className="spinner" style={{ marginLeft: 6 }} />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {open && interactive && (
+              <div style={{ marginTop: 4 }}>
+                <button className="btn primary small" onClick={details}>
+                  {card.form && card.selects?.length ? '선택·입력하러 가기 ›' : card.form ? `${card.form.submitLabel || '입력하기'} ›` : '선택하러 가기 ›'}
+                </button>
+              </div>
+            )}
             <div className="footnote" style={{ display: 'flex', gap: 8, marginTop: 6 }}>
               {open ? <button className="more-btn" onClick={details}>자세히·직접 쓰기 ›</button> : <span>{closedLabel(closure, !closure)}</span>}
             </div>

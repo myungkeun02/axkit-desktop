@@ -12,6 +12,19 @@ describe('decodeEvent', () => {
     expect(decodeEvent({ type: 'card', seq: 3, at: 'x', cardId: 'c', summary: 'q?', effects: ['pay'], effectLabels: ['결제'], topic: 't', remember: { label: 'L' },
       options: [{ id: 'o', label: 'O', tone: 'primary' }, { id: 'p', label: 'P', tone: 'weird' }] }))
       .toMatchObject({ type: 'card', topic: 't', remember: { label: 'L' }, options: [{ id: 'o', tone: 'primary' }, { id: 'p', tone: undefined }] });
+    expect(decodeEvent({
+      type: 'card', seq: 12, at: 'x', cardId: 'f1', summary: '입력해 주세요', effects: [], effectLabels: [],
+      form: { id: 'req', title: '상세 입력', submitLabel: '제출', fields: [{ id: 'name', label: '이름', placeholder: '홍길동', required: true, value: '초기값' }, { id: 'memo', label: '메모', multiline: true }] },
+      selects: [{ id: 'pick', label: '항목', multiple: true, options: [{ id: 'a', label: 'A', detail: '설명 A' }, { id: 'b', label: 'B' }] }],
+      links: [{ label: '참고 문서', url: 'https://example.com/doc' }],
+    })).toMatchObject({
+      type: 'card',
+      form: { id: 'req', title: '상세 입력', submitLabel: '제출', fields: [{ id: 'name', label: '이름', placeholder: '홍길동', required: true, value: '초기값' }, { id: 'memo', label: '메모', multiline: true }] },
+      selects: [{ id: 'pick', label: '항목', multiple: true, options: [{ id: 'a', label: 'A', detail: '설명 A' }, { id: 'b', label: 'B' }] }],
+      links: [{ label: '참고 문서', url: 'https://example.com/doc' }],
+    });
+    expect(decodeEvent({ type: 'card', seq: 13, at: 'x', cardId: 'f2', summary: 'empty', effects: [], effectLabels: [], form: { id: 'bad', fields: [] }, selects: [{ id: 's', options: [] }] }))
+      .toMatchObject({ type: 'card', form: undefined, selects: undefined });
     expect(decodeEvent({ type: 'card_closed', seq: 4, at: 'x', cardId: 'c', state: 'approved', answer: '좋아' })).toMatchObject({ type: 'card_closed', answer: '좋아' });
     expect(decodeEvent({ type: 'delegation', seq: 5, at: 'x', bot: { id: 'dev', name: '개발 봇' }, botChannel: 'dev', task: 't', state: 'done' }))
       .toMatchObject({ type: 'delegation', state: 'done', botChannel: 'dev' });

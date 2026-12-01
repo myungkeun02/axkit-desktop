@@ -12,13 +12,15 @@ export function Banners() {
   return (
     <>
       {session.stopped && <div className="banner stop" role="status">전체 정지 중이에요. 보내기·결제·삭제는 맥에서 막혀 있어요.</div>}
-      {(c === 'offline' || c === 'unauthorized') && (
+      {(c === 'offline' || c === 'unauthorized' || c === 'locked') && (
         <div className="banner conn" role="status">
           <span className="dot" style={{ background: 'var(--red)' }} />
           <span>{connectionLabel[c]}</span>
-          <span className="footnote" style={{ fontWeight: 400 }}>{session.info?.mode === 'remote'
-            ? (c === 'offline' ? '다시 붙어 볼게요. 두 맥 모두 Tailscale이 켜져 있는지 확인해 주세요.' : '그 맥에서 짝 맞추기를 다시 해 주세요.')
-            : (c === 'offline' ? '다시 붙어 볼게요.' : 'ax-kit를 다시 켜 주세요.')}</span>
+          <span className="footnote" style={{ fontWeight: 400 }}>{c === 'locked'
+            ? '인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.'
+            : session.info?.mode === 'remote'
+              ? (c === 'offline' ? '다시 붙어 볼게요. 두 맥 모두 Tailscale이 켜져 있는지 확인해 주세요.' : '그 맥에서 짝 맞추기를 다시 해 주세요.')
+              : (c === 'offline' ? '다시 붙어 볼게요.' : 'ax-kit를 다시 켜 주세요.')}</span>
           <span style={{ flex: 1 }} />
           <button className="btn plain small" onClick={() => go({ section: 'settings' })}>설정 보기</button>
         </div>

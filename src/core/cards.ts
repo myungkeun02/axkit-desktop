@@ -1,7 +1,12 @@
 import { isPayment, type CardClosedEvent, type CardEvent, type CardOption } from './events';
 
 /** How a card is answered (§4, §7.3, §8 R3). */
-export type CardAnswer = { decision: 'approve' | 'deny' | 'edit' } | { option: string } | { text: string };
+export type CardAnswer =
+  | { decision: 'approve' | 'deny' | 'edit' }
+  | { option: string }
+  | { text: string }
+  | { select: { id: string; values: string[] } }
+  | { form: { id: string; fields: Record<string, string> } };
 
 /** Plain Korean for a finished card. */
 export function closedLabel(closure: CardClosedEvent | undefined, expired: boolean): string {
@@ -26,7 +31,14 @@ export function defaultOptions(card: CardEvent): CardOption[] {
   ];
 }
 
-export const optionsFor = (card: CardEvent) => (card.options?.length ? card.options : defaultOptions(card));
+/** Whether the card defines structured select or form inputs. */
+export const hasInteractiveInputs = (card: CardEvent) => !!card.form || !!card.selects?.length;
+
+export const optionsFor = (card: CardEvent): CardOption[] => {
+  if (card.options?.length) return card.options;
+  if (hasInteractiveInputs(card)) return [];
+  return defaultOptions(card);
+};
 
 /** A button id from `defaultOptions` back into a protocol answer. */
 export function answerFor(option: CardOption): CardAnswer {

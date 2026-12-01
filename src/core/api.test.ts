@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiClient, ApiError, errorText, type RawReply, type Transport } from './api';
+import { ApiClient, ApiError, errorText, hasAction, type RawReply, type Transport } from './api';
 
 const reply = (r: RawReply): Transport => ({ call: async () => r, upload: async () => r });
 
@@ -19,5 +19,18 @@ describe('ApiClient errors', () => {
   it('treats a non-JSON 401 as offline, not as "not allowed"', async () => {
     const api = new ApiClient(reply({ status: 401, body: null }));
     await expect(api.status()).rejects.toMatchObject({ kind: 'offline' });
+  });
+  it('maps 423 Locked to the Korean lockout message', async () => {
+    const api = new ApiClient(reply({ status: 423, body: { ok: false, error: 'locked' } }));
+    const e = (await api.status().catch((x: unknown) => x)) as ApiError;
+    expect(e.kind).toBe('locked');
+    expect(e.transient).toBe(false);
+    expect(errorText(e)).toBe('인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.');
+  });
+  it('checks view actions with hasAction', () => {
+    const caps = { features: ['ai-connect'], views: [{ name: 'modeltiers', version: 1, actions: ['purpose'] }] };
+    expect(hasAction(caps, 'modeltiers', 'purpose')).toBe(true);
+    expect(hasAction(caps, 'modeltiers', 'rank')).toBe(false);
+    expect(hasAction(caps, 'unknown', 'purpose')).toBe(false);
   });
 });

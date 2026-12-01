@@ -12,6 +12,20 @@ describe('cards', () => {
     expect(optionsFor(card({ options: [{ id: 'x', label: 'X' }] }))).toEqual([{ id: 'x', label: 'X' }]);
   });
 
+  it('does not inject default approve/deny buttons when card has form or selects', () => {
+    const withForm = card({ form: { id: 'f', fields: [{ id: 'a', label: 'A' }] } });
+    const withSelect = card({ selects: [{ id: 's', options: [{ id: 'o1', label: 'O1' }] }] });
+    const withBoth = card({ form: { id: 'f', fields: [{ id: 'a', label: 'A' }] }, options: [{ id: 'cancel', label: '취소', tone: 'danger' }] });
+    expect(optionsFor(withForm)).toEqual([]);
+    expect(optionsFor(withSelect)).toEqual([]);
+    expect(optionsFor(withBoth)).toEqual([{ id: 'cancel', label: '취소', tone: 'danger' }]);
+  });
+
+  it('builds select and form answer bodies without remember', () => {
+    expect(cardBody({ select: { id: 's1', values: ['a', 'b'] } }, true)).toEqual({ select: { id: 's1', values: ['a', 'b'] } });
+    expect(cardBody({ form: { id: 'f1', fields: { name: '테스트' } } }, true)).toEqual({ form: { id: 'f1', fields: { name: '테스트' } } });
+  });
+
   it('only sends remember with a yes', () => {
     expect(cardBody({ option: 'a' }, true, { id: 'a', label: 'A', tone: 'primary' })).toEqual({ option: 'a', remember: true });
     expect(cardBody({ option: 'n' }, true, { id: 'n', label: 'N', tone: 'danger' })).toEqual({ option: 'n' });

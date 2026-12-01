@@ -32,7 +32,7 @@ export interface ConnInfo {
 /** "다른 맥의 비서에 연결": the `axkit://pair?…` link, or the three values typed by hand. */
 export type PairInput = { link: string } | { address: string; code: string; nonce: string };
 
-export type StreamStateName = 'connecting' | 'live' | 'waiting' | 'unauthorized' | 'stopped';
+export type StreamStateName = 'connecting' | 'live' | 'waiting' | 'unauthorized' | 'locked' | 'stopped';
 
 export interface Platform {
   transport: Transport;
@@ -70,7 +70,7 @@ export function choiceClientId(seq: number, id: string): string {
   return `choice-${seq}-${h.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
-export type Connection = 'none' | 'connecting' | 'live' | 'offline' | 'unauthorized';
+export type Connection = 'none' | 'connecting' | 'live' | 'offline' | 'unauthorized' | 'locked';
 
 export const connectionLabel: Record<Connection, string> = {
   none: '연결 안 됨',
@@ -78,6 +78,7 @@ export const connectionLabel: Record<Connection, string> = {
   live: '연결됨',
   offline: '맥의 ax-kit에 닿지 않아요',
   unauthorized: '다시 연결이 필요해요',
+  locked: '잠시 잠겼어요',
 };
 
 export class Session {
@@ -307,7 +308,10 @@ export class Session {
       await this.refreshFirstLook(false);
       await this.refreshWork(false);
       await this.refreshUpdate(false);
-      if (hasView(this.capabilities, 'channels')) this.channels = await this.api.view<unknown>('channels').then(channelsOf).catch(() => this.channels);
+      if (hasView(this.capabilities, 'channels')) {
+        const next = await this.api.view<unknown>('channels').then(channelsOf).catch(() => null);
+        if (next) this.applyChannels(next);
+      }
     } catch (e) {
       this.handle(e);
     }
@@ -377,8 +381,27 @@ export class Session {
   async refreshBots() {
     if (!hasView(this.capabilities, 'bots')) return;
     this.bots = await this.api.view<BotsView>('bots').catch(() => this.bots);
-    if (hasView(this.capabilities, 'channels')) this.channels = await this.api.view<unknown>('channels').then(channelsOf).catch(() => this.channels);
+    if (hasView(this.capabilities, 'channels')) {
+      const next = await this.api.view<unknown>('channels').then(channelsOf).catch(() => null);
+      if (next) this.applyChannels(next);
+    }
     this.changed();
+  }
+
+  /** Apply `views/channels` and monotonically advance each room's read cursor from `readSeq`. */
+  private applyChannels(channels: Channel[]) {
+    this.channels = channels;
+    let moved = false;
+    for (const c of channels) {
+      if (typeof c.readSeq !== 'number' || !Number.isFinite(c.readSeq) || c.readSeq < 0) continue;
+      const room = c.kind === 'main' ? '' : c.id;
+      const before = this.timeline.readUpTo.get(room) ?? 0;
+      if (c.readSeq > before) {
+        this.timeline.readUpTo.set(room, c.readSeq);
+        moved = true;
+      }
+    }
+    if (moved) this.reads?.save(this.scope, Object.fromEntries(this.timeline.readUpTo));
   }
 
   /** `events?after=` until the gap is filled (§3). Safe to run while the stream delivers the same events. */
@@ -455,6 +478,7 @@ export class Session {
       // No connection: nobody can be "생각하는 중" for us any more.
       case 'waiting': this.connection = 'offline'; this.activity.clear(); break;
       case 'unauthorized': this.connection = 'unauthorized'; this.activity.clear(); break;
+      case 'locked': this.connection = 'locked'; this.activity.clear(); break;
       case 'stopped': break;
     }
     this.changed();
@@ -478,7 +502,10 @@ export class Session {
   private handle(e: unknown) {
     if (e instanceof ApiError) {
       if (e.kind === 'unauthorized') this.connection = 'unauthorized';
-      else if (e.kind === 'offline') this.connection = 'offline';
+      else if (e.kind === 'locked') {
+        this.connection = 'locked';
+        this.say(e.message);
+      } else if (e.kind === 'offline') this.connection = 'offline';
     }
     this.changed();
   }
@@ -568,9 +595,9 @@ export class Session {
         this.say(result.reply ?? '아직 처리 중이에요.');
         return false;
       }
-      const label = 'text' in answer ? answer.text : undefined;
+      const label = 'text' in answer ? answer.text : result.answer;
       this.timeline.closeLocally(card.cardId, result.state, label);
-      if (remember && option?.tone !== 'danger' && !('text' in answer)) this.say('앞으로 이런 일은 알아서 할게요');
+      if (remember && option?.tone !== 'danger' && ('option' in answer || 'decision' in answer)) this.say('앞으로 이런 일은 알아서 할게요');
       // The Mac often echoes the owner's own words back as the reply: no need to show them again.
       else if (result.reply && result.reply.trim() !== label?.trim()) this.say(result.reply);
       this.changed();

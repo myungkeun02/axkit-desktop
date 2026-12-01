@@ -10,6 +10,9 @@ class FakeMac implements Transport {
   cardsAnswered: { path: string; body: unknown }[] = [];
   offline = false;
   features = ['chat', 'cards', 'card-reply', 'bots'];
+  views: { name: string; version: number; actions?: string[] }[] = [{ name: 'bots', version: 1 }];
+  channelsData: Record<string, unknown>[] = [];
+  statusOverride: number | null = null;
   lastSeqOverride: number | null = null;
   /** Answer `POST messages` with this status (429, 400, 401…) instead of taking it. */
   messageStatus: number | null = null;
@@ -24,9 +27,13 @@ class FakeMac implements Transport {
   async call(method: 'GET' | 'POST', path: string, query?: Record<string, string>, body?: unknown): Promise<RawReply> {
     if (this.offline) throw new Error('offline');
     const ok = (b: Record<string, unknown>) => ({ status: 200, body: { ok: true, ...b } });
-    if (path === 'capabilities') return ok({ protocol: 1, features: this.features, views: [{ name: 'bots', version: 1 }] });
-    if (path === 'status') return ok({ assistant: { name: '비서' }, lastSeq: this.lastSeqOverride ?? (this.events.at(-1)?.seq ?? 0), stopped: true });
+    if (path === 'capabilities') return ok({ protocol: 1, features: this.features, views: this.views });
+    if (path === 'status') {
+      if (this.statusOverride) return { status: this.statusOverride, body: { ok: false, error: 'locked' } };
+      return ok({ assistant: { name: '비서' }, lastSeq: this.lastSeqOverride ?? (this.events.at(-1)?.seq ?? 0), stopped: true });
+    }
     if (path === 'views/bots') return ok({ data: { groups: [{ id: 'g', label: '한빛랩', bots: [{ id: 'dev', name: '개발 봇', channel: 'dev' }] }] } });
+    if (path === 'views/channels') return ok({ data: { channels: this.channelsData } });
     if (path === 'events') {
       const after = Number(query?.after ?? 0);
       const limit = Number(query?.limit ?? 100);
@@ -269,6 +276,49 @@ describe('Session', () => {
     expect(mac.sent.at(-1)).toEqual({ react: `messages/${m.seq}/react`, emoji: '👍' });
     expect(session.reactions.get(m.seq as number)).toBe('up');
     expect(session.toast?.text).toBe('좋았다고 전했어요. 이런 걸 더 할게요.');
+  });
+
+  it('advances read cursors monotonically from views/channels readSeq', async () => {
+    const { mac, session } = setup();
+    mac.views = [{ name: 'bots', version: 1 }, { name: 'channels', version: 1 }];
+    mac.add({ type: 'message', role: 'assistant', text: 'm1' });
+    mac.add({ type: 'message', role: 'assistant', text: 'm2' });
+    mac.add({ type: 'message', role: 'assistant', text: 'd1', channel: 'dev' });
+    mac.add({ type: 'message', role: 'assistant', text: 'd2', channel: 'dev' });
+    mac.channelsData = [
+      { id: 'main', label: '비서', kind: 'main', readSeq: 2, unread: 0, preview: 'm2' },
+      { id: 'dev', label: '개발팀', kind: 'team', readSeq: 3, unread: 1, preview: 'd2' },
+    ];
+    await session.start();
+    expect(session.timeline.readUpTo.get('')).toBe(2);
+    expect(session.timeline.unreadCount('')).toBe(0);
+    expect(session.timeline.readUpTo.get('dev')).toBe(3);
+    expect(session.timeline.unreadCount('dev')).toBe(1);
+    // A lower readSeq from a stale response must never move the cursor backwards.
+    mac.channelsData = [{ id: 'dev', label: '개발팀', kind: 'team', readSeq: 1 }];
+    await session.refreshBots();
+    expect(session.timeline.readUpTo.get('dev')).toBe(3);
+  });
+
+  it('submits select and form card answers', async () => {
+    const { mac, session } = setup();
+    mac.add({ type: 'card', cardId: 'sel1', summary: '골라 주세요', effects: [], effectLabels: [], selects: [{ id: 's', options: [{ id: 'a', label: 'A' }] }] });
+    mac.add({ type: 'card', cardId: 'frm1', summary: '적어 주세요', effects: [], effectLabels: [], form: { id: 'f', fields: [{ id: 'note', label: '메모' }] } });
+    await session.start();
+    expect(await session.answer(session.timeline.card('sel1')!, { select: { id: 's', values: ['a'] } })).toBe(true);
+    expect(await session.answer(session.timeline.card('frm1')!, { form: { id: 'f', fields: { note: '확인' } } })).toBe(true);
+    expect(mac.cardsAnswered).toEqual([
+      { path: 'cards/sel1', body: { select: { id: 's', values: ['a'] } } },
+      { path: 'cards/frm1', body: { form: { id: 'f', fields: { note: '확인' } } } },
+    ]);
+  });
+
+  it('marks session locked and shows guidance on 423 Locked', async () => {
+    const { mac, session } = setup();
+    mac.statusOverride = 423;
+    await session.start();
+    expect(session.connection).toBe('locked');
+    expect(session.toast?.text).toBe('인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.');
   });
 });
 

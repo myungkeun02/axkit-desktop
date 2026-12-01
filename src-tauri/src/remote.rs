@@ -6,19 +6,34 @@
 //! token, which lives only in the macOS Keychain (never in a file, never in the webview).
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::net::IpAddr;
 use url::{Host, Url};
 
 /// How the owner gave us the pairing: the whole link, or the three values typed by hand.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairCode {
     pub base: Url,
     pub nonce: String,
     pub code: String,
+    pub cf_client_id: Option<String>,
+    pub cf_client_secret: Option<String>,
+}
+
+impl fmt::Debug for PairCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairCode")
+            .field("base", &self.base)
+            .field("nonce", &self.nonce)
+            .field("code", &"[REDACTED]")
+            .field("cf_client_id", &self.cf_client_id.as_deref().map(|_| "[SET]"))
+            .field("cf_client_secret", &self.cf_client_secret.as_deref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// What the Keychain keeps for the other Mac.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Saved {
     pub v: u32,
@@ -31,6 +46,25 @@ pub struct Saved {
     /// Unix seconds of the last pairing or token rotation (§2: rotate every 80 days).
     #[serde(default)]
     pub rotated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_client_secret: Option<String>,
+}
+
+impl fmt::Debug for Saved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Saved")
+            .field("v", &self.v)
+            .field("base_url", &self.base_url)
+            .field("token", &"[REDACTED]")
+            .field("device_id", &self.device_id)
+            .field("device_name", &self.device_name)
+            .field("rotated_at", &self.rotated_at)
+            .field("cf_client_id", &self.cf_client_id.as_deref().map(|_| "[SET]"))
+            .field("cf_client_secret", &self.cf_client_secret.as_deref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 pub const ROTATE_AFTER_SECS: u64 = 80 * 24 * 3600;
@@ -77,6 +111,10 @@ fn nonce_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= 128 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+fn cf_header_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(|c| c.is_control())
+}
+
 /// The `axkit://pair?…` link, found anywhere in what was pasted (the CLI prints "링크: axkit://…").
 pub fn parse_link(pasted: &str) -> Result<PairCode, &'static str> {
     let start = pasted.find("axkit://pair").ok_or("axkit://pair 로 시작하는 링크를 붙여 넣어 주세요.")?;
@@ -86,7 +124,14 @@ pub fn parse_link(pasted: &str) -> Result<PairCode, &'static str> {
     let base = allowed_base(&get("u").ok_or("링크에 주소가 없어요.")?)?;
     let nonce = get("n").filter(|n| nonce_ok(n)).ok_or("링크에 연결 id가 없어요.")?;
     let code = six_digits(&get("c").unwrap_or_default())?;
-    Ok(PairCode { base, nonce, code })
+    let ci = get("ci").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let cs = get("cs").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let (cf_client_id, cf_client_secret) = match (ci, cs) {
+        (Some(id), Some(sec)) if cf_header_ok(&id) && cf_header_ok(&sec) => (Some(id), Some(sec)),
+        (None, None) => (None, None),
+        _ => return Err("링크의 접속 키(ci/cs)가 올바르지 않아요."),
+    };
+    Ok(PairCode { base, nonce, code, cf_client_id, cf_client_secret })
 }
 
 /// A link macOS handed to the app (`open 'axkit://pair?…'` from the install script, or a click). Anything could
@@ -121,7 +166,7 @@ pub fn parse_manual(address: &str, code: &str, nonce: &str) -> Result<PairCode, 
     if !nonce_ok(nonce) {
         return Err("연결 id를 확인해 주세요.");
     }
-    Ok(PairCode { base, nonce: nonce.to_string(), code })
+    Ok(PairCode { base, nonce: nonce.to_string(), code, cf_client_id: None, cf_client_secret: None })
 }
 
 #[derive(Deserialize)]
@@ -141,10 +186,16 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// `POST {base}/m/p/<nonce>/app {"code"}` (no Authorization). Words for every answer the owner can get.
+/// `POST {base}/m/p/<nonce>/app {"code"}` (no Authorization; sends CF Access headers when present).
 pub async fn pair(http: &reqwest::Client, p: &PairCode) -> Result<Saved, String> {
     let url = p.base.join(&format!("m/p/{}/app", p.nonce)).map_err(|_| "주소가 이상해요.".to_string())?;
-    let res = http.post(url).json(&serde_json::json!({ "code": p.code })).send().await.map_err(|e| unreachable_words(&p.base, &e))?;
+    let mut req = http.post(url).json(&serde_json::json!({ "code": p.code }));
+    if let (Some(id), Some(secret)) = (p.cf_client_id.as_deref(), p.cf_client_secret.as_deref()) {
+        req = req
+            .header("CF-Access-Client-Id", id)
+            .header("CF-Access-Client-Secret", secret);
+    }
+    let res = req.send().await.map_err(|e| unreachable_words(&p.base, &e))?;
     let status = res.status().as_u16();
     let body: PairReply = res.json().await.map_err(|_| "그 주소의 답이 ax-kit 같지 않아요. 주소를 확인해 주세요.".to_string())?;
     match status {
@@ -154,7 +205,16 @@ pub async fn pair(http: &reqwest::Client, p: &PairCode) -> Result<Saved, String>
             // Mac can reach (e.g. the owner typed the 100.x address because MagicDNS is off).
             let _ = body.base_url;
             let base = p.base.clone();
-            Ok(Saved { v: 1, base_url: base.to_string(), token, device_id: body.device_id.unwrap_or_default(), device_name: body.device_name.unwrap_or_default(), rotated_at: now_secs() })
+            Ok(Saved {
+                v: 1,
+                base_url: base.to_string(),
+                token,
+                device_id: body.device_id.unwrap_or_default(),
+                device_name: body.device_name.unwrap_or_default(),
+                rotated_at: now_secs(),
+                cf_client_id: p.cf_client_id.clone(),
+                cf_client_secret: p.cf_client_secret.clone(),
+            })
         }
         403 if body.error.as_deref() == Some("wrong") => Err(match body.attempts_left {
             Some(0) | None => "코드가 맞지 않아요.".into(),
@@ -163,7 +223,8 @@ pub async fn pair(http: &reqwest::Client, p: &PairCode) -> Result<Saved, String>
         410 if body.error.as_deref() == Some("burned") => Err("여러 번 틀려서 이 코드는 못 써요. 그 맥에서 짝 맞추기를 다시 해 주세요.".into()),
         410 => Err("코드가 지났거나 이미 썼어요(10분, 한 번만). 그 맥에서 짝 맞추기를 다시 해 주세요.".into()),
         404 => Err("그 주소에서 짝 맞추기를 찾지 못했어요. 주소가 ax-kit인지 확인해 주세요.".into()),
-        429 | 423 => Err("너무 여러 번 시도했어요. 잠시 뒤에 다시 해 주세요.".into()),
+        423 => Err("인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.".into()),
+        429 => Err("너무 여러 번 시도했어요. 잠시 뒤에 다시 해 주세요.".into()),
         _ => Err(format!("짝 맞추기에 실패했어요 ({status}).")),
     }
 }
@@ -315,5 +376,40 @@ mod tests {
         assert!(opened_link("axkit://pair?u=https%3A%2F%2Fa.ts.net&n=bad%20id&c=000111").is_err());
         assert!(opened_link("axkit://pair?u=https%3A%2F%2Fa.ts.net&n=n1&c=12").is_err());
         assert!(opened_link("x axkit://pair?u=https%3A%2F%2Fa.ts.net&n=n1&c=123456").is_err());
+    }
+
+    #[test]
+    fn parses_cf_access_query_params_and_redacts_debug() {
+        let p = parse_link("axkit://pair?u=https%3A%2F%2Fmac.example.com&n=n1&c=123456&ci=id-abc.access&cs=sec-xyz").unwrap();
+        assert_eq!(p.cf_client_id.as_deref(), Some("id-abc.access"));
+        assert_eq!(p.cf_client_secret.as_deref(), Some("sec-xyz"));
+        let dbg = format!("{p:?}");
+        assert!(!dbg.contains("sec-xyz"));
+        assert!(!dbg.contains("123456"));
+        // Reject partial ci/cs or control characters.
+        assert!(parse_link("axkit://pair?u=https%3A%2F%2Fmac.example.com&n=n1&c=123456&ci=only-id").is_err());
+        assert!(parse_link("axkit://pair?u=https%3A%2F%2Fmac.example.com&n=n1&c=123456&ci=id&cs=bad%0Asec").is_err());
+        // Old Keychain JSON without cf fields still deserializes.
+        let old: Saved = serde_json::from_str(r#"{"v":1,"baseUrl":"https://a.ts.net/","token":"t"}"#).unwrap();
+        assert_eq!((old.cf_client_id, old.cf_client_secret), (None, None));
+    }
+
+    #[tokio::test]
+    async fn pairs_with_cf_access_headers_and_handles_423() {
+        let (port, h) = server("200 OK", r#"{"ok":true,"deviceId":"d_2","deviceName":"노트북","token":"tok456"}"#.into()).await;
+        let link = format!("axkit://pair?u=http%3A%2F%2F127.0.0.1%3A{port}&n=nn&c=123456&ci=cf-id-1&cs=cf-sec-2");
+        let p = parse_link(&link).unwrap();
+        let saved = pair(&reqwest::Client::new(), &p).await.unwrap();
+        assert_eq!(saved.cf_client_id.as_deref(), Some("cf-id-1"));
+        assert_eq!(saved.cf_client_secret.as_deref(), Some("cf-sec-2"));
+        let req = h.await.unwrap().to_ascii_lowercase();
+        assert!(req.contains("cf-access-client-id: cf-id-1"));
+        assert!(req.contains("cf-access-client-secret: cf-sec-2"));
+        let (port, _h) = server("423 Locked", r#"{"ok":false,"error":"locked"}"#.into()).await;
+        let p = parse_manual(&format!("http://127.0.0.1:{port}"), "123456", "nn").unwrap();
+        assert_eq!(
+            pair(&reqwest::Client::new(), &p).await.unwrap_err(),
+            "인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요."
+        );
     }
 }

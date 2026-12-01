@@ -215,6 +215,7 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, sha256: Stri
         200 => {}
         404 => return Err("맥에 아직 새 버전 파일이 없어요.".into()),
         401 => return Err("맥이 이 앱의 연결을 받지 않아요. 다시 연결해 주세요.".into()),
+        423 => return Err("인증 오류가 이어져 잠시 잠겼어요. 15분 뒤에 다시 시도하거나 다시 연결해 주세요.".into()),
         _ => return Err("새 버전을 받지 못했어요. 조금 뒤에 다시 해 주세요.".into()),
     }
     let ready = tauri::async_runtime::spawn_blocking(move || update::prepare(&reply.bytes, &sha256, dest)).await.map_err(|_| "새 버전을 확인하지 못했어요.".to_string())??;

@@ -215,6 +215,15 @@ kbd { font-family: inherit; font-size: 0.6875rem; color: var(--text2); border: 0
 .approval.closed { opacity: 0.75; }
 .approval.compact .question { font-size: 0.9375rem; }
 .approval .answers { display: flex; flex-direction: column; gap: 8px; }
+.card-links { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.card-select, .card-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--page); border: 0.5px solid var(--sep); }
+.card-select-list { display: flex; flex-direction: column; gap: 6px; }
+.card-select-opt { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 0.5px solid var(--sep); background: var(--card); color: var(--text); border-radius: 10px; padding: 8px 10px; text-align: left; font: inherit; cursor: pointer; }
+.card-select-opt:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.card-select-opt.on { border-color: var(--accent); background: var(--accent-soft); }
+.card-select-mark { width: 18px; height: 18px; flex: none; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--text3); display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 700; color: #fff; }
+.card-select-mark.multi { border-radius: 5px; }
+.card-select-opt.on .card-select-mark { border-color: var(--accent); background: var(--accent); }
 
 /* ---------- sheets ---------- */
 .sheet-dim { position: fixed; inset: 0; background: var(--dim); z-index: 50; display: flex; align-items: center; justify-content: center; animation: fade 0.15s; }

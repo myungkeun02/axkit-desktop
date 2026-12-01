@@ -61,7 +61,7 @@ impl LiveStreamer {
 async fn once(app: &AppHandle, conn: &Connection) -> Result<(), u16> {
     let creds = conn.credentials().await.ok_or(0u16)?;
     let url = creds.base.join("m/v1/app/browser-live/stream").map_err(|_| 0u16)?;
-    let res = conn.stream_http.get(url).bearer_auth(&creds.token).header("Accept", "text/event-stream").send().await.map_err(|_| 0u16)?;
+    let res = creds.apply_auth(conn.stream_http.get(url)).header("Accept", "text/event-stream").send().await.map_err(|_| 0u16)?;
     let status = res.status().as_u16();
     if status != 200 {
         return Err(status);
